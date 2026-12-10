@@ -1,0 +1,240 @@
+NFR
+---
+High traffic (Scalability)
+Must respond quickly (Low latency)
+
+
+Uniqueness: Each shortened URL must map to exactly one original URL across all users.
+
+
+API Endpoints
+-------------
+POST /api/urls/shorten (accepts longUrl, returns shortUrl)
+GET /api/urls/{shortUrl} (accepts shortUrl, returns longUrl or 302 redirect)
+
+URL Shortening Service
+----------------------
+Generates a unique, short alias by encoding the URL or using hashing techniques to ensure uniqueness.
+Stores the mapping of long URLs to short aliases in the database.
+Database: A highly available database (e.g., DynamoDB or Cassandra) is used to persist mappings between long URLs and short aliases.
+
+URL Redirection Request Handler
+-------------------------------
+Accepts GET requests with the shortened URL, queries the cache for the original URL, and responds with a 302 Found status and the original URL in the Location header 
+to facilitate seamless redirection.
+
+Caching Layer (Redis)
+-------------
+To reduce latency and offload read requests from the database, we implement a read-through caching layer
+When a URL is not found in the cache, the cache itself automatically retrieves it from the database and stores 
+it for future requests, making the process transparent to the Request Handler.
+
+What are the two properties we need for the IDs?
+
+The two properties we need for the IDs are:
+1. Global Uniqueness: It has to be globally unique across our system. We obviously do not want two long URLs to map the same the short URL.
+2. Shortness: It has to be "short". This is a relative concept. The URL shorteners used in production are around 5-8 characters long. 
+
+The basic idea behind URL generation involves creating a unique integer ID for each URL, followed by encoding that ID into a shorter, human-readable format. Let's discuss each one in detail.
+
+How can we generate unique IDs for each URL?
+--------------------------------------------
+There are several options for generating unique integer IDs:
+
+Note that when we say "integer" in programming and computer science, we typically mean a whole number that can be represented in different number systems. 
+For example, 123456 in decimal is 123456 in decimal, 123456 in hexadecimal is 0x1e240, and 123456 in binary is 0b1111000100100000.
+
+1. Hash functions
+------------------
+MD5: MD5 produces a 128-bit hash value and is fast, but it's prone to collisions, which reduces its suitability for unique ID generation.
+Example: md5 results in c984d06aafbecf6bc55569f964148ea3, or 267864437531868025902444334967583706787 in decimal.
+
+SHA256: Produces a 256-bit hash, which is more secure than MD5 and collision-resistant. However, its length (64 characters) is impractical for URL shortening.
+Example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+Double Hashing or Longer Hashes can reduce collisions but increase the ID length, making them unsuitable for our requirements.
+
+2. UUID
+-------
+UUIDv4 relies on randomness and offers a large ID space (122 bits), which makes collisions extremely unlikely. 
+However, the resulting 36-character ID is still too long for our URL shortener.
+Example: f47ac10b-58cc-4372-a567-0e02b2c3d479.
+
+UUIDv1 uses a timestamp and the machine's MAC address, ensuring uniqueness, but it can leak information about the machine and time of generation.
+
+3. Snowflake IDs
+----------------
+Structure: Combines a timestamp, machine ID, and sequence number into a 64-bit ID, making it suitable for distributed systems.
+Example: 130267849091223552 in decimal (converted from binary).
+Drawback: Snowflake IDs are unique and timestamp-based, but still too long for "short" URLs.
+
+
+4. Machine Id + Sequence number
+-------------------------------
+Method: Uses a Machine (or Shard) ID and an incrementing sequence number. 
+Each machine is assigned a unique prefix (Machine ID), and it increments its sequence number for each URL generated.
+
+Example: If Machine ID is A1 and Sequence Number is 0001, the ID could be A10001.
+
+Benefits: We can control the length by adjusting the size of the Machine ID and sequence number, allowing us to scale by adding more shards (machines) with unique prefixes.
+This ensures unique IDs without long, complex strings.
+
+We choose Option 4 because it allows controlled scaling and produces a shorter ID length suitable for URL shortening.
+
+
+How can we encode the unique IDs into short, user-friendly URLs?
+----------------------------------------------------------------
+After generating a unique integer ID for each URL, we need to encode it into a shorter, readable string to create a user-friendly shortened URL.
+The encoding method must balance shortness with usability, avoiding special characters that might be confusing or hard to type.
+
+Several encoding options were considered:
+
+Hexadecimal (Base16)
+--------------------
+Characters: Uses digits 0-9 and letters a-f, making 16 possible characters.
+Example: The integer 123456 is encoded as 1e240 in hex.
+Pros: Widely recognized and straightforward to implement.
+Cons: Not compact enough for URL shortening; a 64-bit integer in hex would result in a 16-character string, which is too long for our needs.
+
+Base 64
+-------
+Characters: Uses A-Z, a-z, 0-9, +, /, and =, making 64 possible characters.
+Example: The integer 123456 is encoded as MTIzNDU2 in Base64.
+Pros: More compact than hex, resulting in shorter strings.
+Cons: Uses special characters (+, /, =), which can cause issues in URLs and make typing more difficult.
+
+Base 62
+-------
+Characters: Uses A-Z, a-z, and 0-9, totaling 62 characters.
+Example: The integer 123456 would be encoded as W7E in Base62.
+Pros: Shorter strings without special characters, making it ideal for URLs. 
+A Base62 encoding of 6 characters can represent over 56 billion unique IDs, which meets our system's requirements.
+Cons: Slightly more complex encoding/decoding process since 62 is not a power of 2, but manageable.
+
+Why Base62?
+Base62 offers a compact format that avoids special characters, resulting in short, user-friendly URLs. 
+With 6 Base62 characters, we can represent up to 56 billion unique IDs, more than sufficient for our expected 1.8 billion URLs over five years.
+
+Calculation: A Base62 encoded string of length n has 62^n possible combinations. 
+With n = 6, we have 62^6 ≈ 56 billion unique possibilities, which exceeds our requirement.
+
+How can we scale the system to handle high traffic?
+To support high traffic and ensure scalability, we implement a sharding strategy that distributes data and load across multiple machines.
+Sharding allows us to scale horizontally, so as traffic increases, we can add more machines without reconfiguring the entire system.
+
+Scaling with Sharding
+With ID generation in place, the next step is to scale the system. 
+Request handlers can be easily scaled as they function as independent HTTP servers. 
+However, scaling the ID generator requires a bit more consideration.
+
+Machine ID (Prefix) as Shard Key
+To horizontally scale the system, we need to shard the service. 
+We already have a solution from the previous section: using 1 character for the machine ID. 
+This "prefix" serves as the shard key for our ID Generator service. 
+By sharding the database and ID Generator using the same shard key, each machine corresponds to exactly one database shard. 
+This is a common design pattern. 
+The approach ensures that write paths are completely independent and concurrent so we can scale the entire system by adding more servers without affecting existing ones.
+
+Scalability: 
+Adding more machines to the system is straightforward. 
+Each new machine is assigned a unique prefix, allowing it to generate IDs and write to its own shard without impacting the existing setup. 
+This allows the system to handle increased load seamlessly.
+
+Parallelism: 
+Independent write paths mean that multiple machines can perform write operations simultaneously without conflicting with each other. 
+This parallelism enhances the system's overall throughput and efficiency.
+
+Simplicity in Data Management: 
+With each machine handling a distinct shard, data management becomes simpler. 
+Maintenance tasks such as backups, indexing, and scaling can be performed on individual shards without disrupting the entire system.
+
+Handling read
+-------------
+if there is a cache miss, we can use the prefix in the short url to find the proper database shard to find the data.
+For example, if the short url is a82c7w, the request handler would go to shard a to find the long url. 
+We could go even further to shard the cache using the same shard key if it becomes necessary
+
+Scaling request Handlers
+------------------------
+Request Handlers would likely need more machines compared to the URL Generation Service. 
+This is due to the nature of their roles and the specific workloads they handle.
+
+Request Handler Load:
+Primarily I/O bound (handling HTTP requests, checking cache, holding open sockets).
+May require more instances to handle high concurrency and low latency.
+
+
+Scaling ID Generators
+---------------------
+More CPU and I/O bound (generating IDs, writing to the database).
+May require fewer instances if each instance can handle a higher number of generation tasks efficiently.
+
+In general, the Request Handlers would likely need more machines compared to the URL Generation Service.
+This is due to the nature of their roles and the specific workloads they handle. 
+
+Database selection
+------------------
+For storage, a database like Cassdra or DynamoDB is ideal, as these databases are designed to support horizontal scaling and partitioning.
+
+Replication and Durability: To ensure data durability and high availability, database replication can be enabled across shards.
+Each shard can have replicas on different machines, reducing the risk of data loss if a single machine fails.
+
+Optimization- Pre-generate unique ids
+-------------------------------------
+One potential issue with the current design of generating IDs on demand is that it could become a bottleneck under high load. 
+This is where we want to consider pre-generating a batch of IDs periodically or when the system starts up, and then hand them out as needed.
+This has the advantage of being able to handle a sudden influx of requests.
+We could end up generating more IDs than we need which could lead to inefficiencies and wasted resources.
+Scaling with Sharding
+With ID generation in place, the next step is to scale the system. Request handlers can be easily scaled as they function as independent HTTP servers.
+However, scaling the ID generator requires a bit more consideration.
+
+Machine ID (Prefix) as Shard Key
+
+
+How to handle cache stampede?
+How to handle thundering herd?
+
+301 vs 302 Redirection strategy
+When would you choose 301 (permanent redirect) vs 302 (temporary redirect) and why?
+For an internal application, why is 301 better? How does it reduce server load?
+What are the browser caching implications of 301 vs 302 for both user experience and analytics?
+How does redirect choice affect click tracking and analytics accuracy?
+What happens if you need to change the destination URL after using 301? How would you handle migration?
+
+Multi region deployment
+What is the latency across regions when a URL is created in one region and accessed from another?
+How do you design for acceptable user experience during replication lag without compromising write latency?
+What trade-offs exist between strong consistency guarantees, eventual consistency, and write performance?
+When would you choose synchronous cross-region replication vs eventual consistency?
+
+Sharding
+Design shard key strategy; explain write path independence and read routing?
+Handle shard rebalancing, hot shards, and consistent hashing alternatives?
+
+Caching
+Calculate cache hit ratios?
+Design cache invalidation strategy
+
+Monitoring
+What are all the ways this service can break down?
+(database failure, cache failure, ID generator failure, network partitions, DNS issues, region outages)
+How do you detect each type of failure before users report it? 
+What's your incident response playbook for each major failure mode?
+How do you handle cascading failures across components (e.g., database slow → cache overload → API timeout)?
+
+Security considerations
+How would you detect and prevent malicious URLs from being created in the first place?
+What are the trade-offs between real-time URL scanning (adds latency to shortening) vs batch scanning (allows malicious URLs temporarily)?
+How do you handle false positives that block legitimate URLs? What's the user impact and support burden?
+What happens to existing malicious URLs that get reported after creation? How quickly can you take them down?
+
+
+
+
+
+
+
+ 
+ 
+ 

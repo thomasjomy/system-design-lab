@@ -1,0 +1,67 @@
+When a table outgrows the storage or write capacity of one machine, partitioning (also called sharding) splits the table into smaller subsets spread across multiple servers.
+
+Each partition is a self-contained slice with its own rows and indexes, so writes to different keys run in parallel on different nodes.
+
+Partitioning vs. Sharding
+Partitioning and sharding refer to the same mechanism: dividing one logical dataset across multiple storage units. 
+Different databases use different names for a single partition:
+
+
+Why shard?
+Write and storage scalability: 
+Rows are spread across multiple servers, so writes to different keys run in parallel and total storage grows with the number of nodes.
+
+Fault isolation: 
+If one partition becomes unavailable, requests targeting other partitions continue serving normally instead of taking down the whole table.
+
+
+How Partitioning Works
+A partitioned database splits one logical table into smaller, self-contained partitions. 
+Each partition lives on its own server and maintains its own subset of rows and local indexes
+When a read or write arrives, a query router inspects the row's partition key (the column chosen to route data) 
+and forwards the request directly to the partition that owns that key.
+
+Amazon DynamoDB splits partitions around a 10 GB storage limit
+Azure Cosmos DB splits physical partitions near 20 GB
+
+Partitioning Strategies
+Every write needs a deterministic rule that maps a row's partition key to one partition. 
+Three strategies cover almost all production workloads: key range, key hash, and composite keys
+
+Key Range Partitioning
+----------------------
+Key range partitioning assigns contiguous intervals of keys to each partition, similar to volumes of an encyclopedia split by starting letter (A–F, G–M, N–Z). 
+Keeping adjacent keys on the same server makes range queries fast because a query for a date or alphabetical slice reads from one partition.
+
+The trade-off is write hotspots. 
+When rows are partitioned by timestamp, every new write lands on the partition holding the current time window while older partitions sit idle.
+
+Key Hash Partitioning
+---------------------
+Key hash partitioning runs a hash function on the partition key and assigns ranges of hash outputs to partitions. 
+A uniform hash spreads sequential keys (such as timestamps one second apart) evenly across every node, removing time-based hotspots.
+
+The trade-off is range queries. 
+Because adjacent keys hash to unrelated partitions, any range query over the hashed key must scatter-gather across every partition and merge the results.
+
+Composite Primary Keys
+-----------------------
+Databases such as DynamoDB, Cassandra, and Spanner combine both approaches with a composite primary key made of a partition key (hashed) 
+and a sort key (ordered within the partition)
+For a comments table keyed by (user_id, timestamp), hashing user_id spreads users evenly across servers, while sorting by timestamp keeps each user's comments contiguous in chronological order on one partition.
+
+
+Choosing a Partition Key
+Selecting the partition key determines whether a partitioned database scales smoothly 
+
+High cardinality: Pick a column with many distinct values (such as user_id or order_id) so writes spread across many partitions.
+
+Even write distribution: Avoid monotonically increasing keys (such as raw timestamps) as the sole partition key unless writes are evenly spread across ranges.
+
+Single-shard query isolation: Match the most frequent read path so common queries hit one partition instead of broadcasting to all shards.'
+
+Composite keys for one-to-many timelines: Pair a high-cardinality hash key with a sort key (such as (video_id, created_at)) when queries fetch sorted slices per entity.
+
+Partitioning applies beyond relational and NoSQL databases:
+ message queues (such as Kafka topics), distributed caches, and search indexes use the same key-to-partition mechanics.
+
